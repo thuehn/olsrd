@@ -84,7 +84,7 @@ olsr_create_duplicate_entry(void *ip, uint16_t seqnr)
     entry->seqnr = seqnr;
     entry->too_low_counter = 0;
     entry->olsrd_avl.key = &entry->ip;
-    entry->array = 0;
+    entry->array = 1;
   }
   return entry;
 }
@@ -154,10 +154,8 @@ olsr_message_is_duplicate(union olsr_message *m)
   }
 
 
-  // update timestamp
-  if (valid_until > entry->valid_until) {
-    entry->valid_until = valid_until;
-  }
+  /* The lifetime is fixed, but the absolute timestamp can wrap. */
+  entry->valid_until = valid_until;
 
   diff = olsr_seqno_diff(seqnr, entry->seqnr);
   if (diff < -31) {
