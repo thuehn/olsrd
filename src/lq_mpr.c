@@ -59,7 +59,6 @@ olsr_calculate_lq_mpr(void)
   int i, k;
   struct neighbor_entry *neigh;
   olsr_linkcost best, best_1hop;
-  bool mpr_changes = false;
 
   OLSR_FOR_ALL_NBR_ENTRIES(neigh) {
 
@@ -78,10 +77,6 @@ olsr_calculate_lq_mpr(void)
     }
 
     neigh->is_mpr = true;
-
-    if (neigh->is_mpr != neigh->was_mpr) {
-      mpr_changes = true;
-    }
 
   }
   OLSR_FOR_ALL_NBR_ENTRIES_END(neigh);
@@ -143,7 +138,8 @@ olsr_calculate_lq_mpr(void)
         best = LINK_COST_BROKEN;
 
         for (walker = neigh2->neighbor_2_nblist.next; walker != &neigh2->neighbor_2_nblist; walker = walker->next)
-          if (walker->neighbor->status == SYM && !walker->neighbor->skip && walker->path_linkcost < best) {
+          if (walker->neighbor->status == SYM && walker->neighbor->willingness != WILL_NEVER &&
+              !walker->neighbor->skip && walker->path_linkcost < best) {
             neigh = walker->neighbor;
             best = walker->path_linkcost;
           }
@@ -154,9 +150,6 @@ olsr_calculate_lq_mpr(void)
         if ((neigh != NULL) && (best < best_1hop)) {
           neigh->is_mpr = true;
           neigh->skip = true;
-
-          if (neigh->is_mpr != neigh->was_mpr)
-            mpr_changes = true;
         }
 
         /* no neighbour found => the requested MPR coverage cannot
@@ -168,8 +161,15 @@ olsr_calculate_lq_mpr(void)
     }
   }
 
-  if (mpr_changes && olsr_cnf->tc_redundancy > 0)
-    signal_link_changes(true);
+  if (olsr_cnf->tc_redundancy > 0) {
+    OLSR_FOR_ALL_NBR_ENTRIES(neigh) {
+      if (neigh->is_mpr != neigh->was_mpr) {
+        signal_link_changes(true);
+        return;
+      }
+    }
+    OLSR_FOR_ALL_NBR_ENTRIES_END(neigh);
+  }
 }
 
 /*
