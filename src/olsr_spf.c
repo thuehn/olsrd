@@ -441,11 +441,8 @@ olsr_calculate_routing_table(bool force)
        */
       if (!tc_edge) {
         tc_edge = olsr_add_tc_edge_entry(tc_myself, &neigh->neighbor_main_addr, 0);
-      } else {
-
-        /*
-         * Update LQ and timers, such that the edge does not get deleted.
-         */
+      }
+      if (olsr_cnf->lq_level > 0) {
         olsr_copylq_link_entry_2_tc_edge_entry(tc_edge, link);
         olsr_calc_tc_edge_entry_etx(tc_edge);
       }

@@ -413,6 +413,8 @@ olsr_expire_tc_edge_gc(void *context)
 bool
 olsr_calc_tc_edge_entry_etx(struct tc_edge_entry *tc_edge)
 {
+  olsr_linkcost old_cost = tc_edge->cost;
+
   /*
    * Some sanity check before recalculating the etx.
    */
@@ -421,7 +423,7 @@ olsr_calc_tc_edge_entry_etx(struct tc_edge_entry *tc_edge)
   }
 
   tc_edge->cost = olsr_calc_tc_cost(tc_edge);
-  return true;
+  return tc_edge->cost != old_cost;
 }
 
 /**
@@ -486,11 +488,6 @@ olsr_add_tc_edge_entry(struct tc_entry *tc, union olsr_ip_addr *addr, uint16_t a
 
     }
   }
-
-  /*
-   * Update the etx.
-   */
-  olsr_calc_tc_edge_entry_etx(tc_edge);
 
 #ifdef DEBUG
   OLSR_PRINTF(1, "TC: add edge entry %s\n", olsr_tc_edge_to_string(tc_edge));
@@ -606,68 +603,30 @@ olsr_delete_revoked_tc_edges(struct tc_entry *tc, uint16_t ansn, union olsr_ip_a
  * @param ansn the ansn of the edge
  * @param curr pointer to the packet
  * @param neighbor the neighbor of the edge
- * @return 1 if entries are added 0 if not
+ * @return true for a new edge or changed cost
  */
-static int
+static bool
 olsr_tc_update_edge(struct tc_entry *tc, uint16_t ansn, const unsigned char **curr, union olsr_ip_addr *neighbor)
 {
   struct tc_edge_entry *tc_edge;
-  int edge_change;
+  bool added;
 
-  edge_change = 0;
-
-  /*
-   * Fetch the per-edge data
-   */
   pkt_get_ipaddress(curr, neighbor);
-
-  /* First check if we know this edge */
   tc_edge = olsr_lookup_tc_edge(tc, neighbor);
-
-  if (!tc_edge) {
-
-    /*
-     * Yet unknown - create it.
-     * Check if the address is allowed.
-     */
+  added = !tc_edge;
+  if (added) {
     if (!olsr_validate_address(neighbor)) {
-      return 0;
+      return false;
     }
-
     tc_edge = olsr_add_tc_edge_entry(tc, neighbor, ansn);
-
-    olsr_deserialize_tc_lq_pair(curr, tc_edge);
-    edge_change = 1;
-
   } else {
-
-    /*
-     * We know this edge - Update entry.
-     */
     tc_edge->ansn = ansn;
-
-    /*
-     * Update link quality if configured.
-     */
-    if (olsr_cnf->lq_level > 0) {
-      olsr_deserialize_tc_lq_pair(curr, tc_edge);
-    }
-
-    /*
-     * Update the etx.
-     */
-    if (olsr_calc_tc_edge_entry_etx(tc_edge)) {
-      edge_change = 1;
-    }
-#if defined DEBUG && DEBUG
-    if (edge_change) {
-      OLSR_PRINTF(1, "TC:   chg edge entry %s\n", olsr_tc_edge_to_string(tc_edge));
-    }
-#endif /* defined DEBUG && DEBUG */
-
   }
 
-  return edge_change;
+  if (olsr_cnf->lq_level > 0) {
+    olsr_deserialize_tc_lq_pair(curr, tc_edge);
+  }
+  return olsr_calc_tc_edge_entry_etx(tc_edge) || added;
 }
 
 /**
