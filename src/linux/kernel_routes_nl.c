@@ -234,7 +234,9 @@ olsr_netlink_send(struct nlmsghdr *nl_hdr)
   iov.iov_len = nl_hdr->nlmsg_len;
   ret = sendmsg(olsr_cnf->rtnl_s, &msg, 0);
   if (ret <= 0) {
-    olsr_syslog(OLSR_LOG_ERR, "Cannot send data to netlink socket (%d: %s)", errno, strerror(errno));
+    int cause = ret < 0 ? errno : EIO;
+    olsr_syslog(OLSR_LOG_ERR, "Cannot send data to netlink socket (%d: %s)", cause, strerror(cause));
+    errno = cause;
     return -1;
   }
 
@@ -242,13 +244,16 @@ olsr_netlink_send(struct nlmsghdr *nl_hdr)
   iov.iov_len = sizeof(rcvbuf);
   ret = recvmsg(olsr_cnf->rtnl_s, &msg, 0);
   if (ret <= 0) {
-    olsr_syslog(OLSR_LOG_ERR, "Error while reading answer to netlink message (%d: %s)", errno, strerror(errno));
+    int cause = ret < 0 ? errno : EIO;
+    olsr_syslog(OLSR_LOG_ERR, "Error while reading answer to netlink message (%d: %s)", cause, strerror(cause));
+    errno = cause;
     return -1;
   }
 
   h = (struct nlmsghdr *)ARM_NOWARN_ALIGN(rcvbuf);
   if (!NLMSG_OK(h, (unsigned int)ret)) {
     olsr_syslog(OLSR_LOG_ERR, "Received netlink message was malformed (ret=%d, %u)", ret, h->nlmsg_len);
+    errno = EPROTO;
     return -1;
   }
 
@@ -256,11 +261,13 @@ olsr_netlink_send(struct nlmsghdr *nl_hdr)
     olsr_syslog(OLSR_LOG_INFO,
         "Received unknown netlink response: %u bytes, type %u (not %u) with seqnr %u and flags %u from %u",
         h->nlmsg_len, h->nlmsg_type, NLMSG_ERROR, h->nlmsg_seq, h->nlmsg_flags, h->nlmsg_pid);
+    errno = EPROTO;
     return -1;
   }
   if (NLMSG_LENGTH(sizeof(struct nlmsgerr)) > h->nlmsg_len) {
     olsr_syslog(OLSR_LOG_INFO,"Received invalid netlink message size %lu != %u",
         (unsigned long int)sizeof(struct nlmsgerr), h->nlmsg_len);
+    errno = EPROTO;
     return -1;
   }
 
@@ -447,19 +454,13 @@ int olsr_new_netlink_route(unsigned char family, uint32_t rttable, unsigned int 
 
   err = olsr_netlink_send(&req.n);
   if (err) {
-      struct ipaddr_str buf;
-    if (gw) {
-      olsr_syslog(OLSR_LOG_ERR, ". error: %s route to %s via %s dev %s onlink (%s %d)",
-          set ? "add" : "del",
-          olsr_ip_prefix_to_string(dst), olsr_ip_to_string(&buf, gw),
-          if_ifwithindex_name(if_index), strerror(errno), errno);
-    }
-    else {
-      olsr_syslog(OLSR_LOG_ERR, ". error: %s route to %s via %s dev %s onlink (%s %d)",
-          set ? "add" : "del",
-          olsr_ip_prefix_to_string(dst), olsr_ip_to_string(&buf, &dst->prefix), if_ifwithindex_name(if_index),
-          strerror(errno), errno);
-    }
+    struct ipaddr_str buf;
+    int cause = err > 0 ? err : errno;
+    olsr_syslog(OLSR_LOG_ERR, ". error: %s route to %s via %s dev %s onlink (%s %d)",
+        set ? "add" : "del", olsr_ip_prefix_to_string(dst),
+        olsr_ip_to_string(&buf, gw ? gw : &dst->prefix), if_ifwithindex_name(if_index),
+        strerror(cause), cause);
+    errno = cause;
   }
 
   return err;
@@ -505,7 +506,7 @@ static int olsr_os_process_rt_entry(unsigned char af_family, const struct rt_ent
   const struct rt_nexthop *nexthop;
   union olsr_ip_addr *src;
   bool hostRoute;
-  int err;
+  int err, saved_errno;
 
   /* calculate metric */
   if (FIBM_FLAT == olsr_cnf->fib_metric) {
@@ -561,7 +562,9 @@ static int olsr_os_process_rt_entry(unsigned char af_family, const struct rt_ent
       err = olsr_new_netlink_route(af_family, table, RTNH_F_ONLINK, RT_SCOPE_UNIVERSE, nexthop->iif_index, metric, olsr_cnf->rt_proto,
           src, hostRoute ? NULL : &nexthop->gateway, &rt->rt_dst, set, false, false);
     }
+    saved_errno = errno;
     olsr_syslog(OLSR_LOG_ERR, ". %s (%d)", err == 0 ? "successful" : "failed", err);
+    errno = saved_errno;
   }
 
   /* report success on "No such process" (3) */
@@ -602,7 +605,9 @@ static int olsr_os_process_rt_entry(unsigned char af_family, const struct rt_ent
       err = olsr_new_netlink_route(af_family, table, RTNH_F_ONLINK, RT_SCOPE_UNIVERSE, nexthop->iif_index, metric, olsr_cnf->rt_proto,
           src, &nexthop->gateway, &rt->rt_dst, set, false, false);
     }
+    saved_errno = errno;
     olsr_syslog(OLSR_LOG_ERR, ". %s (%d)", err == 0 ? "successful" : "failed", err);
+    errno = saved_errno;
   }
 
   return err;

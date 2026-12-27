@@ -171,7 +171,7 @@ olsr_delete_kernel_route(struct rt_entry *rt)
     int16_t error = olsr_cnf->ip_version == AF_INET ? olsr_delroute_function(rt) : olsr_delroute6_function(rt);
 
     if (error != 0) {
-      const char *const err_msg = strerror(errno);
+      const char *const err_msg = strerror(error > 0 ? error : errno);
       const char *const routestr = olsr_rt_to_string(rt);
       OLSR_PRINTF(1, "KERN: ERROR deleting %s: %s\n", routestr, err_msg);
 
@@ -209,7 +209,7 @@ olsr_add_kernel_route(struct rt_entry *rt)
     int16_t error = (olsr_cnf->ip_version == AF_INET) ? olsr_addroute_function(rt) : olsr_addroute6_function(rt);
 
     if (error != 0) {
-      const char *const err_msg = strerror(errno);
+      const char *const err_msg = strerror(error > 0 ? error : errno);
       const char *const routestr = olsr_rtp_to_string(rt->rt_best);
       OLSR_PRINTF(1, "KERN: ERROR adding %s: %s\n", routestr, err_msg);
 
