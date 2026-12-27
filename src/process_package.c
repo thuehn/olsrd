@@ -132,6 +132,7 @@ process_message_neighbors(struct neighbor_entry *neighbor, const struct hello_me
 
             if (walker->neighbor == neighbor) {
               walker->path_linkcost = LINK_COST_BROKEN;
+              walker->second_hop_linkcost = LINK_COST_BROKEN;
             }
           }
         }
@@ -193,75 +194,42 @@ process_message_neighbors(struct neighbor_entry *neighbor, const struct hello_me
   /* Separate, second and third pass for link quality OLSR */
 
   if (olsr_cnf->lq_level > 0) {
-    olsr_linkcost first_hop_pathcost;
+    struct neighbor_2_list_entry *relation;
     struct link_entry *lnk = get_best_link_to_neighbor(&neighbor->neighbor_main_addr);
 
-    if (!lnk)
-      return;
+    /* A HELLO can advertise several interfaces for the same destination. */
+    for (message_neighbors = message->neighbors; lnk && message_neighbors; message_neighbors = message_neighbors->next) {
+      struct neighbor_list_entry *walker;
+      struct neighbor_list_entry *head;
+      olsr_linkcost cost;
 
-    /* calculate first hop path quality */
-    first_hop_pathcost = lnk->linkcost;
-    /*
-     *  Second pass for link quality OLSR: calculate the best 2-hop
-     * path costs to all the 2-hop neighbors indicated in the
-     * HELLO message. Since the same 2-hop neighbor may be listed
-     * more than once in the same HELLO message (each at a possibly
-     * different quality) we want to select only the best one, not just
-     * the last one listed in the HELLO message.
-     */
-
-    for (message_neighbors = message->neighbors; message_neighbors != NULL; message_neighbors = message_neighbors->next) {
-      if (if_ifwithaddr(&message_neighbors->address) != NULL)
+      if ((message_neighbors->status != SYM_NEIGH && message_neighbors->status != MPR_NEIGH) ||
+          if_ifwithaddr(&message_neighbors->address)) {
         continue;
+      }
+      relation = olsr_lookup_my_neighbors(neighbor, &message_neighbors->address);
+      if (!relation) {
+        continue;
+      }
+      head = &relation->neighbor_2->neighbor_2_nblist;
+      cost = lnk->linkcost + message_neighbors->cost;
+      for (walker = head->next; walker != head; walker = walker->next) {
+        if (walker->neighbor == neighbor && cost < walker->path_linkcost) {
+          walker->second_hop_linkcost = message_neighbors->cost;
+          walker->path_linkcost = cost;
+        }
+      }
+    }
 
-      if (((message_neighbors->status == SYM_NEIGH) || (message_neighbors->status == MPR_NEIGH))) {
-        struct neighbor_list_entry *walker;
-        struct neighbor_2_entry *two_hop_neighbor;
-        struct neighbor_2_list_entry *two_hop_neighbor_yet = olsr_lookup_my_neighbors(neighbor,
-                                                                                      &message_neighbors->address);
-
-        if (!two_hop_neighbor_yet)
-          continue;
-
-        two_hop_neighbor = two_hop_neighbor_yet->neighbor_2;
-
-        /*
-         *  loop through the one-hop neighbors that see this
-         * 'two_hop_neighbor'
-         */
-
-        for (walker = two_hop_neighbor->neighbor_2_nblist.next; walker != &two_hop_neighbor->neighbor_2_nblist;
-             walker = walker->next) {
-          /*
-           * have we found the one-hop neighbor that sent the
-           * HELLO message that we're current processing?
-           */
-
-          if (walker->neighbor == neighbor) {
-            olsr_linkcost new_second_hop_linkcost, new_path_linkcost;
-
-            // the link cost between the 1-hop neighbour and the
-            // 2-hop neighbour
-
-            new_second_hop_linkcost = message_neighbors->cost;
-
-            // the total cost for the route
-            // "us --- 1-hop --- 2-hop"
-
-            new_path_linkcost = first_hop_pathcost + new_second_hop_linkcost;
-
-            // Only copy the link quality if it is better than what we have
-            // for this 2-hop neighbor
-            if (new_path_linkcost < walker->path_linkcost) {
-              walker->second_hop_linkcost = new_second_hop_linkcost;
-              walker->path_linkcost = new_path_linkcost;
-
-              walker->saved_path_linkcost = new_path_linkcost;
-
-              changes_neighborhood = true;
-              changes_topology = true;
-            }
-          }
+    /* Compare only the final minimum, including a newly broken path. */
+    for (relation = neighbor->neighbor_2_list.next; relation != &neighbor->neighbor_2_list; relation = relation->next) {
+      struct neighbor_list_entry *head = &relation->neighbor_2->neighbor_2_nblist;
+      struct neighbor_list_entry *walker;
+      for (walker = head->next; walker != head; walker = walker->next) {
+        if (walker->neighbor == neighbor && walker->path_linkcost != walker->saved_path_linkcost) {
+          walker->saved_path_linkcost = walker->path_linkcost;
+          changes_neighborhood = true;
+          changes_topology = true;
         }
       }
     }
