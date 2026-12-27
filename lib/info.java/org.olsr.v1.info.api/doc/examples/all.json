@@ -1941,7 +1941,7 @@
     },
     "fib": {
       "metric": "flat",
-      "metricDefault": "approx"
+      "metricDefault": "2"
     },
     "hysteresis": {
       "enabled": false,

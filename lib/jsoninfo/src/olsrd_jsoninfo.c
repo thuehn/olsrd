@@ -1125,6 +1125,7 @@ void ipc_print_twohop(struct autobuf *abuf) {
 
 void ipc_print_config(struct autobuf *abuf) {
   char *str;
+  char metric_default[16];
 
   abuf_json_mark_object(&json_session, true, false, abuf, "config");
 
@@ -1176,7 +1177,8 @@ void ipc_print_config(struct autobuf *abuf) {
 
   abuf_json_mark_object(&json_session, true, false, abuf, "fib");
   abuf_json_string(&json_session, abuf, "metric", ((olsr_cnf->fib_metric < FIBM_FLAT) || (olsr_cnf->fib_metric >= FIBM_CNT)) ? "" : FIB_METRIC_TXT[olsr_cnf->fib_metric]);
-  abuf_json_string(&json_session, abuf, "metricDefault", FIB_METRIC_TXT[olsr_cnf->fib_metric_default]);
+  snprintf(metric_default, sizeof(metric_default), "%d", olsr_cnf->fib_metric_default);
+  abuf_json_string(&json_session, abuf, "metricDefault", metric_default);
   abuf_json_mark_object(&json_session, false, false, abuf, NULL);
 
 
