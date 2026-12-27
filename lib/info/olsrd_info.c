@@ -759,26 +759,35 @@ static void drain_request(int ipc_connection) {
   } while ((r > 0) && (r <= (ssize_t) sizeof(drain_buffer)));
 }
 
-static void ipc_action(int fd, void *data __attribute__ ((unused)), unsigned int flags __attribute__ ((unused))) {
-#ifndef NODEBUG
-  char addr[INET6_ADDRSTRLEN];
-#endif /* NODEBUG */
+struct pending_request {
+  int fd;
+  union olsr_sockaddr addr;
+  struct timer_entry *timer;
+};
+static struct pending_request pending[MAX_CLIENTS];
+static int waiting;
 
-  int ipc_connection = -1;
+static void read_request(int fd, union olsr_sockaddr addr, bool may_wait);
+
+static void request_ready(int fd, void *data, unsigned int flags __attribute__((unused))) {
+  struct pending_request *request = data;
+  remove_olsr_socket(fd, NULL, request_ready);
+  olsr_stop_timer(request->timer);
+  request->timer = NULL;
+  waiting--;
+  read_request(fd, request->addr, false);
+}
+
+static void request_expired(void *data) {
+  struct pending_request *request = data;
+  /* Data might have arrived between the socket poll and timer dispatch. */
+  request_ready(request->fd, request, 0);
+}
+
+static void ipc_action(int fd, void *data __attribute__ ((unused)), unsigned int flags __attribute__ ((unused))) {
+  int ipc_connection;
   union olsr_sockaddr sock_addr;
   socklen_t sock_addr_len = sizeof(sock_addr);
-  bool hostDenied = false;
-  struct timeval timeout;
-  fd_set read_fds;
-  char req_buffer[1024]; /* maximum size is the size of an IP packet */
-  char * req = req_buffer;
-  ssize_t rx_count = 0;
-  unsigned int send_what = 0;
-  unsigned int http_status = INFO_HTTP_OK;
-  bool add_headers = config->http_headers;
-  int r = 0;
-
-  *req = '\0';
 
   if ((ipc_connection = accept(fd, (struct sockaddr *)&sock_addr, &sock_addr_len)) < 0) {
 #ifndef NODEBUG
@@ -792,57 +801,38 @@ static void ipc_action(int fd, void *data __attribute__ ((unused)), unsigned int
   /* set the connection socket to non-blocking */
   {
     u_long iMode = 1;
-    ioctlsocket(ipc_connection, FIONBIO, &iMode);
+    if (ioctlsocket(ipc_connection, FIONBIO, &iMode) != 0) {
+      close(ipc_connection);
+      return;
+    }
   }
 #endif
 
-  /* Wait at most this much time for the request to arrive on the connection */
-  timeout.tv_sec = (outbuffer.count >= MAX_CLIENTS) ? 0 : config->request_timeout_sec;
-  timeout.tv_usec = (outbuffer.count >= MAX_CLIENTS) ? 0 : config->request_timeout_usec;
-
-  FD_ZERO(&read_fds);
 #ifndef _WIN32
-  FD_SET(ipc_connection, &read_fds);
-#else
-  FD_SET((unsigned int ) ipc_connection, &read_fds); /* Win32 needs the cast here */
+  if (ipc_connection >= FD_SETSIZE) {
+    close(ipc_connection);
+    return;
+  }
 #endif
-
-  /* On success, select() and pselect() return the number of file descriptors
-   * contained in the three returned descriptor sets (that is, the total number
-   * of bits that are set in readfds, writefds, exceptfds) which may be zero if
-   * the timeout expires before anything interesting happens. On error, -1 is
-   * returned, and errno is set to indicate the error; the file descriptor sets
-   * are unmodified, and timeout becomes undefined.
-   */
-
-  r = select(ipc_connection + 1, &read_fds, NULL, NULL, &timeout);
-  if (r < 0) {
-    /* ipc_connection is not ready for reading */
-#ifndef NODEBUG
-    olsr_printf(1, "(%s) select()=%s\n", name, strerror(errno));
-#endif /* NODEBUG */
-    drain_request(ipc_connection);
-    if (outbuffer.count >= MAX_CLIENTS) {
-      send_status_no_retries(req, add_headers, ipc_connection, INFO_HTTP_INTERNAL_SERVER_ERROR);
-    } else {
-      send_info(req, add_headers, send_what, ipc_connection, INFO_HTTP_INTERNAL_SERVER_ERROR);
-    }
+  if (outbuffer.count + waiting >= MAX_CLIENTS) {
+    send_status_no_retries("", config->http_headers, ipc_connection, INFO_HTTP_SERVICE_UNAVAILABLE);
     return;
   }
+  read_request(ipc_connection, sock_addr, true);
+}
 
-  if (!r) {
-    /* ipc_connection is not ready for reading within the timeout */
+static void read_request(int ipc_connection, union olsr_sockaddr sock_addr, bool may_wait) {
 #ifndef NODEBUG
-    olsr_printf(1, "(%s) select() timeout\n", name);
+  char addr[INET6_ADDRSTRLEN];
 #endif /* NODEBUG */
-    drain_request(ipc_connection);
-    if (outbuffer.count >= MAX_CLIENTS) {
-      send_status_no_retries(req, add_headers, ipc_connection, INFO_HTTP_REQUEST_TIMEOUT);
-    } else {
-      send_info(req, add_headers, send_what, ipc_connection, INFO_HTTP_REQUEST_TIMEOUT);
-    }
-    return;
-  }
+
+  bool hostDenied = false;
+  char req_buffer[1024]; /* maximum size is the size of an IP packet */
+  char * req = req_buffer;
+  ssize_t rx_count = 0;
+  unsigned int send_what = 0;
+  unsigned int http_status = INFO_HTTP_OK;
+  bool add_headers = config->http_headers;
 
 #ifdef _WIN32
   rx_count = recv(ipc_connection, req, sizeof(req_buffer), MSG_PEEK);
@@ -852,6 +842,33 @@ static void ipc_action(int fd, void *data __attribute__ ((unused)), unsigned int
 #else
   rx_count = recv(ipc_connection, req, sizeof(req_buffer), MSG_DONTWAIT);
 #endif
+
+#ifdef _WIN32
+  if (rx_count < 0 && WSAGetLastError() == WSAEWOULDBLOCK) {
+#else
+  if (rx_count < 0 && (errno == EAGAIN || errno == EINTR
+#if EAGAIN != EWOULDBLOCK
+      || errno == EWOULDBLOCK
+#endif
+      )) {
+#endif
+    if (may_wait && config->request_timeout > 0) {
+      int i;
+      for (i = 0; i < MAX_CLIENTS; i++) {
+        struct pending_request *request = &pending[i];
+        if (!request->timer) {
+          request->fd = ipc_connection;
+          request->addr = sock_addr;
+          request->timer = olsr_start_timer(config->request_timeout, 0, OLSR_TIMER_ONESHOT, request_expired, request, NULL);
+          add_olsr_socket(ipc_connection, NULL, request_ready, request, SP_IMM_READ);
+          waiting++;
+          return;
+        }
+      }
+    }
+    send_info("", add_headers, 0, ipc_connection, INFO_HTTP_REQUEST_TIMEOUT);
+    return;
+  }
 
   /* Upon successful completion, recv() shall return the length of the message
    * in bytes. If no messages are available to be received and the peer has
@@ -886,13 +903,6 @@ static void ipc_action(int fd, void *data __attribute__ ((unused)), unsigned int
     req = checkCommandPrefixes(req, (size_t*) &rx_count, &add_headers);
 
     req = skipMultipleSlashes(req, (size_t*) &rx_count);
-  }
-
-  if (outbuffer.count >= MAX_CLIENTS) {
-    /* limit the number of replies that are in-flight */
-    drain_request(ipc_connection);
-    send_status_no_retries(req, add_headers, ipc_connection, INFO_HTTP_SERVICE_UNAVAILABLE);
-    return;
   }
 
   if (olsr_cnf->ip_version == AF_INET) {
@@ -1080,10 +1090,9 @@ static void info_sanitise_config(info_plugin_config_t *cfg) {
 
   if (cfg->request_timeout < 0) {
     cfg->request_timeout = 0;
+  } else if (cfg->request_timeout > INT32_MAX) {
+    cfg->request_timeout = INT32_MAX;
   }
-
-  cfg->request_timeout_sec = cfg->request_timeout / 1000;
-  cfg->request_timeout_usec = (cfg->request_timeout % 1000) * 1000;
 }
 
 int info_plugin_init(const char * plugin_name, info_plugin_functions_t *plugin_functions, info_plugin_config_t *plugin_config) {
@@ -1119,22 +1128,30 @@ void info_plugin_exit(void) {
   int i;
 
   if (ipc_socket != -1) {
+    remove_olsr_socket(ipc_socket, ipc_action, NULL);
     close(ipc_socket);
     ipc_socket = -1;
   }
   for (i = 0; i < MAX_CLIENTS; ++i) {
+    /* The daemon flushes timers before closing plugins. */
+    if (pending[i].timer) {
+      remove_olsr_socket(pending[i].fd, NULL, request_ready);
+      close(pending[i].fd);
+      pending[i].timer = NULL;
+    }
     if (outbuffer.buffer[i]) {
       free(outbuffer.buffer[i]);
       outbuffer.buffer[i] = NULL;
     }
     outbuffer.size[i] = 0;
     outbuffer.written[i] = 0;
-    if (outbuffer.socket[i]) {
+    if (outbuffer.socket[i] >= 0) {
       close(outbuffer.socket[i]);
       outbuffer.socket[i] = -1;
     }
   }
   outbuffer.count = 0;
+  waiting = 0;
 
   info_plugin_cache_init(false);
 }

@@ -64,8 +64,6 @@ typedef struct {
     bool ipv6_only;
     long cache_timeout;
     long request_timeout;
-    long request_timeout_sec; /* derived */
-    long request_timeout_usec; /* derived */
 } info_plugin_config_t;
 
 #define INFO_PLUGIN_CONFIG_PLUGIN_PARAMETERS(config) \
