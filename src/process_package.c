@@ -167,7 +167,29 @@ process_message_neighbors(struct neighbor_entry *neighbor, const struct hello_me
     }
   }
 
-  /* Separate, second pass for link quality OLSR */
+  /* Resolve all MID aliases before acting on a withdrawal. */
+  for (message_neighbors = message->neighbors; message_neighbors; message_neighbors = message_neighbors->next) {
+    struct neighbor_2_list_entry *relation;
+    struct hello_neighbor *other;
+
+    if (message_neighbors->status != NOT_NEIGH) {
+      continue;
+    }
+    relation = olsr_lookup_my_neighbors(neighbor, &message_neighbors->address);
+    if (!relation) {
+      continue;
+    }
+    for (other = message->neighbors; other; other = other->next) {
+      if ((other->status == SYM_NEIGH || other->status == MPR_NEIGH) &&
+          ipequal(&other->address, &message_neighbors->address)) {
+        break;
+      }
+    }
+    if (!other) {
+      olsr_expire_nbr2_list(relation);
+    }
+  }
+
   /* Separate, second and third pass for link quality OLSR */
 
   if (olsr_cnf->lq_level > 0) {
@@ -274,7 +296,8 @@ linking_this_2_entries(struct neighbor_entry *neighbor, struct neighbor_2_entry 
   list_of_2_neighbors->neighbor_2 = two_hop_neighbor;
   list_of_2_neighbors->nbr2_nbr = neighbor;     /* XXX refcount */
 
-  olsr_change_timer(list_of_2_neighbors->nbr2_list_timer, vtime, OLSR_NBR2_LIST_JITTER, OLSR_TIMER_ONESHOT);
+  olsr_set_timer(&list_of_2_neighbors->nbr2_list_timer, vtime, OLSR_NBR2_LIST_JITTER, OLSR_TIMER_ONESHOT,
+                 &olsr_expire_nbr2_list, list_of_2_neighbors, NULL);
 
   /* Queue */
   neighbor->neighbor_2_list.next->prev = list_of_2_neighbors;

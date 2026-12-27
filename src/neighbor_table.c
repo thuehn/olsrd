@@ -356,7 +356,7 @@ update_neighbor_status(struct neighbor_entry *entry, int lnk)
 }
 
 /**
- * Callback for the nbr2_list timer.
+ * Expire a withdrawn or timed-out relation. olsr_del_nbr2_list stops the timer.
  */
 void
 olsr_expire_nbr2_list(void *context)
@@ -366,7 +366,6 @@ olsr_expire_nbr2_list(void *context)
   struct neighbor_2_entry *nbr2;
 
   nbr2_list = (struct neighbor_2_list_entry *)context;
-  nbr2_list->nbr2_list_timer = NULL;
 
   nbr = nbr2_list->nbr2_nbr;
   nbr2 = nbr2_list->neighbor_2;
