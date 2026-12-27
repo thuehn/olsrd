@@ -121,6 +121,11 @@ default_lq_ffeth_handle_lqchange(void) {
     bool relevant = false;
     lq = (struct default_lq_ffeth_hello *)link->linkquality;
 
+    /* Losing the Ethernet discount matters even for a one-step change. */
+    if (lq->smoothed_lq.valueLq == 255 && lq->smoothed_lq.valueNlq == 255 &&
+        (lq->lq.valueLq != 255 || lq->lq.valueNlq != 255)) {
+      relevant = true;
+    }
     if (lq->smoothed_lq.valueLq < lq->lq.valueLq) {
       if (lq->lq.valueLq >= 254 || lq->lq.valueLq - lq->smoothed_lq.valueLq > lq->smoothed_lq.valueLq/10) {
         relevant = true;
@@ -271,7 +276,7 @@ default_lq_ffeth_timer(void __attribute__ ((unused)) * context)
       if (tlq->lq.valueLq > (uint8_t)(0.95 * 255)) {
         tlq->perfect_eth = true;
       }
-      else if (tlq->lq.valueLq > (uint8_t)(0.90 * 255)) {
+      else if (tlq->lq.valueLq <= (uint8_t)(0.90 * 255)) {
         tlq->perfect_eth = false;
       }
 
