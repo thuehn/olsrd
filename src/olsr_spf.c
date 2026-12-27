@@ -78,6 +78,7 @@
 #endif /* SPF_PROFILING */
 
 struct timer_entry *spf_backoff_timer = NULL;
+static bool spf_pending;
 
 /*
  * olsrd_avl_comp_etx
@@ -315,6 +316,9 @@ static void
 olsr_expire_spf_backoff(void *context __attribute__ ((unused)))
 {
   spf_backoff_timer = NULL;
+  if (spf_pending) {
+    olsr_calculate_routing_table(false);
+  }
 }
 
 #ifdef SPF_PROFILING
@@ -345,15 +349,17 @@ olsr_calculate_routing_table(bool force)
   struct link_entry *link;
   int path_count = 0;
 
-  /* We are done if our backoff timer is running */
+  /* Coalesce requests until the current backoff expires. */
   if (!force) {
     if (spf_backoff_timer) {
+      spf_pending = true;
       return;
     }
 
     /* start new backoff timer */
     spf_backoff_timer = olsr_start_timer(1000, 5, OLSR_TIMER_ONESHOT, &olsr_expire_spf_backoff, NULL, 0);
   }
+  spf_pending = false;
 
 #ifdef SPF_PROFILING
   clock_gettime(CLOCK_MONOTONIC, &t1);
